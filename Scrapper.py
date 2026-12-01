@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import random
+import shutil
 import sys
 import argparse
 import urllib.parse
@@ -16,6 +17,7 @@ DEFAULT_URLS_FILE = "urls.txt"
 DEFAULT_OUTPUT_FILE = "scraped_jobs.json"
 DEFAULT_EXPORT_FILE = "exported_jobs.json"
 DEFAULT_PROXIES_FILE = "data/proxies.json"
+DEFAULT_PROFILE_PROXIES_FILE = "data/profile_proxies.json"
 
 # Stealth script injected before any web page scripts execute
 STEALTH_INIT_SCRIPT = """
@@ -130,6 +132,60 @@ def save_proxies_to_file(proxies_list: List[str], filepath: str = DEFAULT_PROXIE
         return False
 
 
+def load_profile_proxies(filepath: str = DEFAULT_PROFILE_PROXIES_FILE) -> Dict[str, str]:
+    """Loads the mapping of profile_name -> proxy_string (or 'DIRECT' / 'RANDOM')."""
+    if os.path.exists(filepath):
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception as e:
+            print(f"[!] Warning reading {filepath}: {e}")
+    return {}
+
+
+def save_profile_proxies(mapping: Dict[str, str], filepath: str = DEFAULT_PROFILE_PROXIES_FILE) -> bool:
+    """Saves the mapping of profile_name -> proxy_string into data/profile_proxies.json."""
+    try:
+        os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(mapping, f, indent=4)
+        return True
+    except Exception as e:
+        print(f"[!] Error saving profile proxies to {filepath}: {e}")
+        return False
+
+
+def get_profile_assigned_proxy(profile: str = "default", filepath: str = DEFAULT_PROFILE_PROXIES_FILE) -> Optional[str]:
+    """Returns the assigned proxy string for a profile, or None if not assigned / set to random."""
+    mapping = load_profile_proxies(filepath)
+    profile_key = os.path.basename(os.path.normpath(profile)) if profile else "default"
+    return mapping.get(profile) or mapping.get(profile_key)
+
+
+def set_profile_assigned_proxy(profile: str, proxy_value: Optional[str], filepath: str = DEFAULT_PROFILE_PROXIES_FILE) -> bool:
+    """Assigns a specific proxy string (or 'DIRECT' or None/'RANDOM') to a profile."""
+    mapping = load_profile_proxies(filepath)
+    if not proxy_value or proxy_value == "RANDOM":
+        mapping.pop(profile, None)
+    else:
+        mapping[profile] = proxy_value
+    return save_profile_proxies(mapping, filepath)
+
+
+def delete_profile_data(profile: str) -> bool:
+    """Deletes a browser profile folder from disk and removes its proxy assignment."""
+    if not profile or profile == "default":
+        raise ValueError("Cannot delete the 'default' profile.")
+    path = os.path.abspath(resolve_profile_path(profile))
+    set_profile_assigned_proxy(profile, None)
+    if os.path.exists(path) and os.path.isdir(path):
+        shutil.rmtree(path)
+        return True
+    return False
+
+
 def load_proxy_from_file(filepath: str = DEFAULT_PROXIES_FILE) -> Optional[Dict[str, str]]:
     """Loads a proxy from a JSON file if available."""
     proxies = load_all_proxies_from_file(filepath)
@@ -142,14 +198,27 @@ def load_proxy_from_file(filepath: str = DEFAULT_PROXIES_FILE) -> Optional[Dict[
     return None
 
 
-def get_webshare_proxy() -> Optional[Dict[str, str]]:
+def get_webshare_proxy(profile: Optional[str] = None) -> Optional[Dict[str, str]]:
     """
     Returns proxy configuration.
     Priority:
-    1. Local data/proxies.json file
-    2. Environment variables PROXY_SERVER, PROXY_USER, PROXY_PASS
-    3. Returns None if unconfigured (direct connection)
+    1. Profile-specific proxy assigned in data/profile_proxies.json (if profile is specified)
+       - If assigned 'DIRECT', returns None (direct connection without proxy)
+       - If assigned a specific proxy string, parses and returns it
+    2. Local data/proxies.json file (random selection)
+    3. Environment variables PROXY_SERVER, PROXY_USER, PROXY_PASS
+    4. Returns None if unconfigured (direct connection)
     """
+    if profile:
+        assigned = get_profile_assigned_proxy(profile)
+        if assigned:
+            if assigned.upper() == "DIRECT":
+                return None
+            try:
+                return parse_proxy_string(assigned)
+            except Exception as e:
+                print(f"[!] Invalid assigned proxy for profile '{profile}' ('{assigned}'): {e}. Falling back...")
+
     file_proxy = load_proxy_from_file()
     if file_proxy:
         return file_proxy
@@ -232,8 +301,9 @@ class WebshareScrapper:
     ):
         self.headless = headless
         self.browser_type_name = browser_type.lower()
+        self.profile_name = profile
         self.user_data_dir = os.path.abspath(resolve_profile_path(profile))
-        self.proxy_config = proxy_config or get_webshare_proxy()
+        self.proxy_config = proxy_config if proxy_config is not None else get_webshare_proxy(profile=profile)
         self.extensions = extensions or []
         self.playwright = None
         self.context: Optional[BrowserContext] = None
@@ -242,7 +312,8 @@ class WebshareScrapper:
     async def start(self) -> Page:
         """Launches the persistent anti-detect browser for this profile."""
         print(f"[*] Active Profile Folder: {self.user_data_dir}")
-        proxy_display = self.proxy_config.get("server") if self.proxy_config else "Direct (no proxy)"
+        proxy_user = f" (user: {self.proxy_config['username']})" if (self.proxy_config and self.proxy_config.get("username")) else ""
+        proxy_display = f"{self.proxy_config.get('server')}{proxy_user}" if self.proxy_config else "Direct (no proxy)"
         print(f"[*] Starting browser engine [{self.browser_type_name}] | Proxy: {proxy_display}")
         
         os.makedirs(self.user_data_dir, exist_ok=True)

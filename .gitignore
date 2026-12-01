@@ -9,6 +9,7 @@ scraped_jobs.json
 exported_jobs.json
 urls.txt
 data/proxies.json
+data/profile_proxies.json
 proxies.json
 data/*.db
 *.db*

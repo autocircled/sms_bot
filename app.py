@@ -16,6 +16,10 @@ from Scrapper import (
     WebshareScrapper,
     load_all_proxies_from_file,
     save_proxies_to_file,
+    load_profile_proxies,
+    get_profile_assigned_proxy,
+    set_profile_assigned_proxy,
+    delete_profile_data,
     parse_proxy_string,
     resolve_profile_path,
     DEFAULT_PROXIES_FILE,
@@ -47,6 +51,7 @@ class ScraperDesktopApp(ctk.CTk):
         # Settings
         self.selected_browser = tk.StringVar(value="chrome")
         self.selected_profile = tk.StringVar(value="default")
+        self.selected_profile_proxy = tk.StringVar(value="🎲 Random (From Proxy Pool)")
         self.is_headless = tk.BooleanVar(value=False)
         self.skip_ip_check = tk.BooleanVar(value=False)
         self.min_delay_val = tk.DoubleVar(value=1.0)
@@ -59,6 +64,7 @@ class ScraperDesktopApp(ctk.CTk):
 
         # Proxies In-Memory State
         self.proxies_list: List[str] = load_all_proxies_from_file()
+        self.proxy_display_to_raw: Dict[str, str] = {}
 
         # Build Main Layout
         self.grid_rowconfigure(0, weight=1)
@@ -70,6 +76,7 @@ class ScraperDesktopApp(ctk.CTk):
         # Select Initial View & Load Data
         self.select_view("scraper")
         self.refresh_profiles_list()
+        self.refresh_profile_proxy_options()
         self.update_db_stats_display()
 
     # =========================================================================
@@ -148,7 +155,16 @@ class ScraperDesktopApp(ctk.CTk):
             values=["default"],
             command=self.on_profile_changed
         )
-        self.profile_dropdown.grid(row=8, column=0, padx=15, pady=(0, 20), sticky="ew")
+        self.profile_dropdown.grid(row=8, column=0, padx=15, pady=(0, 4), sticky="ew")
+
+        self.sidebar_proxy_label = ctk.CTkLabel(
+            self.sidebar_frame,
+            text="Proxy: Random Pool",
+            font=ctk.CTkFont(size=11),
+            text_color="gray",
+            anchor="w"
+        )
+        self.sidebar_proxy_label.grid(row=9, column=0, padx=15, pady=(0, 18), sticky="ew")
 
     def select_view(self, name: str):
         buttons = {
@@ -174,6 +190,7 @@ class ScraperDesktopApp(ctk.CTk):
             self.update_db_stats_display()
         elif name == "browser":
             self.view_browser.grid(row=0, column=1, sticky="nsew", padx=20, pady=20)
+            self.refresh_profile_proxy_options()
         elif name == "database":
             self.view_database.grid(row=0, column=1, sticky="nsew", padx=20, pady=20)
             self.render_database_jobs()
@@ -199,7 +216,7 @@ class ScraperDesktopApp(ctk.CTk):
     def create_scraper_view(self):
         self.view_scraper = ctk.CTkFrame(self, corner_radius=10)
         self.view_scraper.grid_columnconfigure(0, weight=1)
-        self.view_scraper.grid_rowconfigure(2, weight=1)
+        self.view_scraper.grid_rowconfigure(3, weight=1)
 
         # Header Row
         header_frame = ctk.CTkFrame(self.view_scraper, fg_color="transparent")
@@ -381,20 +398,41 @@ class ScraperDesktopApp(ctk.CTk):
         prof_card.grid(row=2, column=0, sticky="ew", padx=20, pady=10)
         prof_card.grid_columnconfigure(1, weight=1)
 
-        ctk.CTkLabel(prof_card, text="Target Profile:", font=ctk.CTkFont(size=13, weight="bold")).grid(row=0, column=0, padx=15, pady=15, sticky="w")
+        ctk.CTkLabel(prof_card, text="Target Profile:", font=ctk.CTkFont(size=13, weight="bold")).grid(row=0, column=0, padx=15, pady=(15, 8), sticky="w")
         self.browser_prof_dropdown = ctk.CTkOptionMenu(
             prof_card,
             variable=self.selected_profile,
             values=["default"],
             command=self.on_profile_changed
         )
-        self.browser_prof_dropdown.grid(row=0, column=1, padx=10, pady=15, sticky="w")
+        self.browser_prof_dropdown.grid(row=0, column=1, padx=10, pady=(15, 8), sticky="w")
 
         btn_new_prof = ctk.CTkButton(prof_card, text="+ New Profile", width=110, command=self.prompt_create_profile)
-        btn_new_prof.grid(row=0, column=2, padx=5, pady=15)
+        btn_new_prof.grid(row=0, column=2, padx=5, pady=(15, 8))
+
+        btn_del_prof = ctk.CTkButton(
+            prof_card,
+            text="🗑️ Delete Profile",
+            width=120,
+            fg_color="#C62828",
+            hover_color="#8E0000",
+            command=self.delete_selected_profile
+        )
+        btn_del_prof.grid(row=0, column=3, padx=5, pady=(15, 8))
 
         btn_open_dir = ctk.CTkButton(prof_card, text="📁 Open Folder", width=110, fg_color="#37474F", command=self.open_profile_folder)
-        btn_open_dir.grid(row=0, column=3, padx=(5, 15), pady=15)
+        btn_open_dir.grid(row=0, column=4, padx=(5, 15), pady=(15, 8))
+
+        # Assigned Proxy for Profile Row
+        ctk.CTkLabel(prof_card, text="Assigned Proxy:", font=ctk.CTkFont(size=13, weight="bold")).grid(row=1, column=0, padx=15, pady=(4, 15), sticky="w")
+        self.profile_proxy_dropdown = ctk.CTkOptionMenu(
+            prof_card,
+            variable=self.selected_profile_proxy,
+            values=["🎲 Random (From Proxy Pool)", "🚫 Direct (No Proxy)"],
+            width=340,
+            command=self.on_profile_proxy_changed
+        )
+        self.profile_proxy_dropdown.grid(row=1, column=1, columnspan=4, padx=10, pady=(4, 15), sticky="w")
 
         # URL Input Row
         url_card = ctk.CTkFrame(self.view_browser)
@@ -1088,12 +1126,14 @@ class ScraperDesktopApp(ctk.CTk):
         save_proxies_to_file(self.proxies_list)
         self.proxy_input_entry.delete(0, "end")
         self.render_proxy_list()
+        self.refresh_profile_proxy_options()
 
     def delete_proxy(self, index: int):
         if 0 <= index < len(self.proxies_list):
             self.proxies_list.pop(index)
             save_proxies_to_file(self.proxies_list)
             self.render_proxy_list()
+            self.refresh_profile_proxy_options()
 
     def prompt_bulk_proxies(self):
         dialog = ctk.CTkInputDialog(
@@ -1115,6 +1155,7 @@ class ScraperDesktopApp(ctk.CTk):
             if added > 0:
                 save_proxies_to_file(self.proxies_list)
                 self.render_proxy_list()
+                self.refresh_profile_proxy_options()
                 messagebox.showinfo("Success", f"Added {added} valid proxy entries.")
 
     def test_active_proxy(self):
@@ -1140,6 +1181,68 @@ class ScraperDesktopApp(ctk.CTk):
     # =========================================================================
     # PROFILE UTILITIES
     # =========================================================================
+    def format_proxy_label(self, p_str: str) -> str:
+        parts = p_str.split(":")
+        if len(parts) == 4:
+            return f"🌐 {parts[0]}:{parts[1]} ({parts[2]})"
+        return f"🌐 {p_str}"
+
+    def build_proxy_dropdown_options(self) -> List[str]:
+        options = [
+            "🎲 Random (From Proxy Pool)",
+            "🚫 Direct (No Proxy)"
+        ]
+        self.proxy_display_to_raw = {
+            "🎲 Random (From Proxy Pool)": "RANDOM",
+            "🚫 Direct (No Proxy)": "DIRECT"
+        }
+        for p_str in self.proxies_list:
+            label = self.format_proxy_label(p_str)
+            # Disambiguate if duplicate labels exist
+            if label in self.proxy_display_to_raw:
+                label = f"{label} [{len(options) - 1}]"
+            options.append(label)
+            self.proxy_display_to_raw[label] = p_str
+        return options
+
+    def refresh_profile_proxy_options(self):
+        options = self.build_proxy_dropdown_options()
+        current_prof = self.selected_profile.get()
+        assigned = get_profile_assigned_proxy(current_prof)
+
+        selected_label = "🎲 Random (From Proxy Pool)"
+        sidebar_text = "Proxy: Random Pool"
+
+        if assigned:
+            if assigned.upper() == "DIRECT":
+                selected_label = "🚫 Direct (No Proxy)"
+                sidebar_text = "Proxy: Direct (No Proxy)"
+            else:
+                matched_label = None
+                for lbl, raw in self.proxy_display_to_raw.items():
+                    if raw == assigned:
+                        matched_label = lbl
+                        break
+                if not matched_label:
+                    matched_label = f"{self.format_proxy_label(assigned)} (Custom)"
+                    options.append(matched_label)
+                    self.proxy_display_to_raw[matched_label] = assigned
+                selected_label = matched_label
+                parts = assigned.split(":")
+                short_user = parts[2] if len(parts) == 4 else parts[0]
+                sidebar_text = f"Proxy: {short_user}"
+
+        self.profile_proxy_dropdown.configure(values=options)
+        self.selected_profile_proxy.set(selected_label)
+        if hasattr(self, "sidebar_proxy_label"):
+            self.sidebar_proxy_label.configure(text=sidebar_text)
+
+    def on_profile_proxy_changed(self, choice: str):
+        raw_val = self.proxy_display_to_raw.get(choice, "RANDOM")
+        prof = self.selected_profile.get()
+        set_profile_assigned_proxy(prof, raw_val)
+        self.refresh_profile_proxy_options()
+
     def refresh_profiles_list(self):
         profiles = ["default"]
         profiles_dir = "browser_profiles"
@@ -1154,17 +1257,99 @@ class ScraperDesktopApp(ctk.CTk):
 
     def on_profile_changed(self, choice: str):
         self.selected_profile.set(choice)
+        self.refresh_profile_proxy_options()
 
     def prompt_create_profile(self):
-        dialog = ctk.CTkInputDialog(text="Enter new profile name (e.g. 'account2', 'sandeep'):", title="New Profile")
-        name = dialog.get_input()
-        if name:
-            clean = name.strip().replace(" ", "_")
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Create New Browser Profile")
+        dialog.geometry("460x260")
+        dialog.resizable(False, False)
+        dialog.transient(self)
+        dialog.grab_set()
+
+        dialog.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            dialog,
+            text="Profile Name (e.g. 'sandeep', 'account2'):",
+            font=ctk.CTkFont(size=13, weight="bold")
+        ).grid(row=0, column=0, padx=20, pady=(20, 4), sticky="w")
+
+        name_entry = ctk.CTkEntry(dialog, placeholder_text="Enter profile name")
+        name_entry.grid(row=1, column=0, padx=20, pady=(0, 14), sticky="ew")
+        name_entry.focus()
+
+        ctk.CTkLabel(
+            dialog,
+            text="Assign Proxy for this Profile:",
+            font=ctk.CTkFont(size=13, weight="bold")
+        ).grid(row=2, column=0, padx=20, pady=(4, 4), sticky="w")
+
+        options = self.build_proxy_dropdown_options()
+        proxy_var = tk.StringVar(value=options[0])
+        proxy_menu = ctk.CTkOptionMenu(dialog, variable=proxy_var, values=options)
+        proxy_menu.grid(row=3, column=0, padx=20, pady=(0, 20), sticky="ew")
+
+        btn_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        btn_frame.grid(row=4, column=0, padx=20, pady=(0, 15), sticky="e")
+
+        def _create():
+            raw_name = name_entry.get().strip()
+            if not raw_name:
+                messagebox.showwarning("Missing Name", "Please enter a profile name.", parent=dialog)
+                return
+            clean = raw_name.replace(" ", "_")
             path = resolve_profile_path(clean)
             os.makedirs(path, exist_ok=True)
+
+            chosen_label = proxy_var.get()
+            raw_proxy = self.proxy_display_to_raw.get(chosen_label, "RANDOM")
+            set_profile_assigned_proxy(clean, raw_proxy)
+
             self.refresh_profiles_list()
             self.selected_profile.set(clean)
-            messagebox.showinfo("Profile Created", f"Profile '{clean}' created at: {path}")
+            self.refresh_profile_proxy_options()
+            dialog.destroy()
+            messagebox.showinfo(
+                "Profile Created",
+                f"Profile '{clean}' created at:\n{path}\n\nAssigned Proxy: {chosen_label}"
+            )
+
+        ctk.CTkButton(btn_frame, text="Cancel", width=90, fg_color="#455A64", command=dialog.destroy).pack(side="left", padx=6)
+        ctk.CTkButton(btn_frame, text="✔ Create Profile", width=130, fg_color="#2E7D32", hover_color="#1B5E20", command=_create).pack(side="left")
+        dialog.bind("<Return>", lambda _: _create())
+
+    def delete_selected_profile(self):
+        prof = self.selected_profile.get()
+        if not prof or prof == "default":
+            messagebox.showwarning("Cannot Delete Default", "The 'default' profile cannot be deleted.")
+            return
+
+        if self.is_scraping or self.manual_browser_running:
+            messagebox.showwarning(
+                "Browser Active",
+                "Please close any running manual browser or stop active scraping before deleting a profile."
+            )
+            return
+
+        path = os.path.abspath(resolve_profile_path(prof))
+        confirm = messagebox.askyesno(
+            "Confirm Delete Profile",
+            f"Are you sure you want to permanently delete profile '{prof}'?\n\n"
+            f"Folder: {path}\n\n"
+            f"All saved cookies, logins, extensions, and proxy assignments for this profile will be removed."
+        )
+        if not confirm:
+            return
+
+        try:
+            delete_profile_data(prof)
+            self.selected_profile.set("default")
+            self.refresh_profiles_list()
+            self.refresh_profile_proxy_options()
+            messagebox.showinfo("Profile Deleted", f"Profile '{prof}' has been deleted.")
+        except Exception as e:
+            messagebox.showerror("Delete Error", f"Could not delete profile '{prof}':\n{e}")
 
     def open_profile_folder(self):
         path = os.path.abspath(resolve_profile_path(self.selected_profile.get()))
